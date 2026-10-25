@@ -109,7 +109,8 @@ class QueryPage extends \QueryPage {
 		];
 
 		if ( $this->query ) {
-			$res = $this->db->query( $this->getSQL() );
+			// getSQL() only returns null when $this->query is falsy, which was just checked.
+			$res = $this->db->query( $this->getSQL() ?? '' );
 			$vm += [
 				'appliedFilters' => ( $this->getAppliedFilters )(),
 				'applicableFilters' => ( $this->getApplicableFilters )(),
@@ -124,9 +125,14 @@ class QueryPage extends \QueryPage {
 
 	public function getQueryInfo() {
 		if ( !$this->query ) {
-			return 'select null as sortkey where 0 = 1';
+			return [
+				'tables' => [],
+				'fields' => [ 'sortkey' => 'NULL' ],
+				'conds' => '0=1',
+			];
 		}
-		$dbr = \MediaWiki\MediaWikiServices::getInstance()->getDBLoadBalancer()->getConnection( DB_REPLICA );
+		$services = \MediaWiki\MediaWikiServices::getInstance();
+		$dbr = $services->getDBLoadBalancer()->getConnection( DB_REPLICA );
 		$smwIDs = $dbr->tableName( Utils::getIDsTableName() );
 		$smwCategoryInstances = $dbr->tableName( Utils::getCategoryInstancesTableName() );
 		$cat_ns = NS_CATEGORY;
@@ -139,6 +145,14 @@ class QueryPage extends \QueryPage {
 
 		$pageTable = $dbr->tableName( 'page' );
 		$categorylinksTable = $dbr->tableName( 'categorylinks' );
+
+		// LinksMigration::getQueryInfo( 'categorylinks' ) is only available from MW 1.44+.
+		// In MW 1.43 the categorylinks table is not yet in the migration mapping.
+		$useLinktarget = false;
+		if ( version_compare( MW_VERSION, '1.44', '>=' ) ) {
+			$queryInfo = $services->getLinksMigration()->getQueryInfo( 'categorylinks' );
+			$useLinktarget = in_array( 'linktarget', $queryInfo['tables'], true );
+		}
 
 		$query = [
 			'fields' => [
@@ -172,28 +186,41 @@ class QueryPage extends \QueryPage {
 						'pg.page_namespace = ids.smw_namespace',
 					]
 				],
-				'cl' => [
-					'LEFT JOIN',
-					[
-						'cl.cl_from = pg.page_id',
-						"cl.cl_to = '$actual_cat'",
-					]
-				],
 			],
 			'conds' => []
 		];
+
+		if ( $useLinktarget ) {
+			$linktargetTable = $dbr->tableName( 'linktarget' );
+			$query[ 'tables' ][ 'lt' ] = $linktargetTable;
+			$query[ 'join_conds' ][ 'cl' ] = [
+				'LEFT JOIN',
+				[
+					'cl.cl_from = pg.page_id',
+				]
+			];
+			$query[ 'join_conds' ][ 'lt' ] = [
+				'LEFT JOIN',
+				[
+					'cl.cl_target_id = lt.lt_id',
+					'lt.lt_namespace' => $cat_ns,
+					"lt.lt_title" => $actual_cat,
+				]
+			];
+		} else {
+			$query[ 'join_conds' ][ 'cl' ] = [
+				'LEFT JOIN',
+				[
+					'cl.cl_from = pg.page_id',
+					"cl.cl_to = '$actual_cat'",
+				]
+			];
+		}
 		$applied_filters = $this->query->appliedFilters();
 		foreach ( $applied_filters as $i => $af ) {
 			// if any of this filter's values is 'none',
 			// include another table to get this information
-			$includes_none = false;
-			foreach ( $af->values as $fv ) {
-				if ( $fv->text === '_none' || $fv->text === ' none' ) {
-					$includes_none = true;
-					break;
-				}
-			}
-			if ( $includes_none ) {
+			if ( SqlProvider::filterIncludesNone( $af ) ) {
 				$property_table_name = $dbr->tableName(
 					PropertyTypeDbInfo::tableName( $af->filter->propertyType() ) );
 				if ( $af->filter->propertyType() === 'page' ) {
@@ -226,6 +253,7 @@ class QueryPage extends \QueryPage {
 		foreach ( $applied_filters as $i => $af ) {
 			$property_table_name = $dbr->tableName(
 				PropertyTypeDbInfo::tableName( $af->filter->propertyType() ) );
+			$includes_none = SqlProvider::filterIncludesNone( $af );
 			if ( $af->filter->propertyType() === 'page' ) {
 				$sql = "";
 				if ( $includes_none ) {
@@ -271,6 +299,7 @@ class QueryPage extends \QueryPage {
 		foreach ( $applied_filters as $i => $af ) {
 			$property_value = $af->filter->escapedProperty();
 			$value_field = PropertyTypeDbInfo::valueField( $af->filter->propertyType() );
+			$includes_none = SqlProvider::filterIncludesNone( $af );
 			if ( $af->filter->propertyType() === 'page' ) {
 				$property_field = "r$i.p_id";
 				$sql = "SELECT MIN(smw_id) FROM $smwIDs"
@@ -354,7 +383,7 @@ class QueryPage extends \QueryPage {
 	}
 
 	protected function linkParameters() {
-		return $this->urlService->getLinkParameters( $this->getRequest(), $this->query );
+		return $this->urlService->getLinkParameters();
 	}
 
 }
