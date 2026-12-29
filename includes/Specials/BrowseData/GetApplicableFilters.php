@@ -205,7 +205,10 @@ END;
 			}
 		}
 		if ( $af->filter->allowedValues() != null ) {
-			$or_values = $af->filter->allowedValues();
+			$or_values = new PossibleFilterValues( array_map(
+				static fn ( $value ) => new PossibleFilterValue( (string)$value ),
+				$af->filter->allowedValues()
+			) );
 		} else {
 			$or_values = $af->getAllOrValues( $this->query->category() );
 		}
@@ -540,8 +543,6 @@ END;
 			}
 			$possibleFilterValues = new PossibleFilterValues( $possibleValues );
 		}
-		$this->db->dropFilterValuesTempTable();
-
 		$additionalPossibleValues = [];
 		// Now get values for 'Other' and 'None', as well
 		// - don't show 'Other' if filter values were
@@ -570,6 +571,9 @@ END;
 				}
 			}
 		}
+
+		// Only now, as the queries for 'Other' and 'None' read this table, too
+		$this->db->dropFilterValuesTempTable();
 
 		return $possibleFilterValues->merge( $additionalPossibleValues );
 	}
